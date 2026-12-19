@@ -49,6 +49,7 @@ def signature(task):
         "integral",
         "derivative",
         "squarefree",
+        "rational_roots",
     ):
         shape = expression_signature(task)
     elif kind in ("lp", "bound"):

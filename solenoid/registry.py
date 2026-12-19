@@ -38,6 +38,7 @@ LEAVES = {
     "identity": (algebra.difference, algebra.check_identity),
     "polynomial_gcd": (algebra.polynomial_pair, algebra.check_polynomial_gcd),
     "squarefree": (algebra.squarefree_parse, algebra.check_squarefree),
+    "rational_roots": (algebra.rational_roots_parse, algebra.check_rational_roots),
     "nonnegative": (algebra.prepare, algebra.check),
     "roots": (algebra.prepare, algebra.check),
     "sos": (squares.polynomial, squares.check),
@@ -73,6 +74,7 @@ ACTIONS = {
     "identity": [("normalize", 1, algebra.identity)],
     "polynomial_gcd": [("gcdex", 2, algebra.polynomial_gcd)],
     "squarefree": [("yun", 2, algebra.squarefree)],
+    "rational_roots": [("rational_root_theorem", 2, algebra.rational_roots)],
     "nonnegative": [("sign_cells", 3, algebra.solve)],
     "roots": [("isolate", 3, algebra.solve)],
     "sos": [

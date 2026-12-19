@@ -78,6 +78,24 @@ class ExactTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     algebra.check_squarefree(task, proof)
 
+    def test_complete_rational_roots(self):
+        for expression, expected in [
+            ("x**3-x", ["-1", "0", "1"]),
+            ("2*x**2+3*x-2", ["-2", "1/2"]),
+            ("x**2+1", []),
+            ("0", "all rationals"),
+            ("5", []),
+            ("x**2", ["0"]),
+        ]:
+            task = {"kind": "rational_roots", "polynomial": expression}
+            proof = algebra.rational_roots(task)
+            self.assertEqual(
+                algebra.check_rational_roots(task, proof)["value"], expected
+            )
+            if type(expected) is list and expected:
+                with self.assertRaises(ValueError):
+                    algebra.check_rational_roots(task, {"roots": expected[1:]})
+
     def test_real_roots(self):
         t = {
             "kind": "roots",

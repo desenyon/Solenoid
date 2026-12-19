@@ -25,6 +25,7 @@ SHAPES = {
     "identity": '{"normalize":true} or {"point":[...]} refuting the identity',
     "polynomial_gcd": '{"gcd":[...],"s":[...],"t":[...]} with gcd=s*lhs+t*rhs',
     "squarefree": '{"scale":"rational","factors":[{"coefficients":[...],"multiplicity":1}]}',
+    "rational_roots": '{"roots":[...]} sorted and complete, or {"zero":true} for the zero polynomial',
     "sos": '{"squares":[{"base":"x-y","weight":"1/2"}]} or {"point":[...]} where polynomial is negative',
     "nonnegative": '{"negative":"1/2"} where the ratio is negative',
     "lp": '{"case":"optimal","x":[...],"y":[...]} for max c.x, Ax <= b, free x, nonnegative dual y',

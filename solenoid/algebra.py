@@ -2,6 +2,7 @@
 
 import ast
 import itertools
+import math
 import re
 from fractions import Fraction as Q
 
@@ -365,6 +366,76 @@ def check_squarefree(task, proof):
             ],
         }
     )
+
+
+def rational_roots_parse(task):
+    fields(task, "kind", "polynomial")
+    return dense(task["polynomial"])
+
+
+def divisors(n):
+    n = abs(n)
+    if not n:
+        return []
+    result = []
+    for i in range(1, math.isqrt(n) + 1):
+        if n % i == 0:
+            result.append(i)
+            if i * i != n:
+                result.append(n // i)
+    require(len(result) <= 256, "rational-root divisor limit")
+    return result
+
+
+def rational_root_candidates(p):
+    if not p:
+        return None
+    scale = 1
+    for value in p:
+        scale = math.lcm(scale, value.denominator)
+    integer = [int(v * scale) for v in p]
+    content = 0
+    for value in integer:
+        content = math.gcd(content, abs(value))
+    if content:
+        integer = [v // content for v in integer]
+    zero = False
+    while integer and integer[0] == 0:
+        zero = True
+        integer = integer[1:]
+    if not integer:
+        return [Q(0)]
+    candidates = {Q(0)} if zero else set()
+    if integer[0]:
+        for numerator in divisors(integer[0]):
+            for denominator in divisors(integer[-1]):
+                for sign in (-1, 1):
+                    candidates.add(Q(sign * numerator, denominator))
+    require(len(candidates) <= 10000, "rational-root candidate limit")
+    return sorted(candidates)
+
+
+def rational_roots(task):
+    p = rational_roots_parse(task)
+    candidates = rational_root_candidates(p)
+    if candidates is None:
+        return {"zero": True}
+    return {"roots": [str(x) for x in candidates if value(p, x) == 0]}
+
+
+def check_rational_roots(task, proof):
+    p = rational_roots_parse(task)
+    candidates = rational_root_candidates(p)
+    if candidates is None:
+        fields(proof, "zero")
+        require(proof["zero"] is True)
+        return exact("all rationals")
+    fields(proof, "roots")
+    require(type(proof["roots"]) is list)
+    roots = [rational(v) for v in proof["roots"]]
+    expected = [x for x in candidates if value(p, x) == 0]
+    require(roots == expected, "missing, extra or unsorted rational roots")
+    return exact(list(map(str, roots)))
 
 
 def sturm(p):
