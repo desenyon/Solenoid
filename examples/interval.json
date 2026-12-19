@@ -1,0 +1,6 @@
+{
+  "kind": "interval",
+  "operation": "multiply",
+  "left": ["-2", "3"],
+  "right": ["-4", "5"]
+}

@@ -6,19 +6,33 @@ from .data import LIMIT, dump, require
 from .prompts import EXPRESSION, PLAN, equation
 
 SHAPES = {
-    "integer": '{"weights":[s,t]} for gcd/lcm, {"divisor":d} for prime/composite (null if none), {"quotient":q,"remainder":r} for remainder, otherwise {"value":"n"}',
+    "integer": '{"weights":[s,t]} for gcd/lcm/mod_inverse, {"divisor":d} for prime/composite (null if none), {"quotient":q,"remainder":r} for remainder, {"value":"x","modulus":"m"} or {"inconsistent":true} for crt, otherwise {"value":"n"}',
     "calculate": '{"value":"rational"}',
     "system": '{"point":[...],"weights":[...]} feasible assignment and row weights isolating the requested variable',
     "products": '{"point":[...],"products":[{"weight":"1","factors":[0,1]}]} positive weighted products of slacks b-Ax with zero-based indices. Include a feasible point. For a negative witness send just point.',
     "bound": '{"case":"optimal","x":[...],"y":[...]} for max c.x, Ax <= b, free x, nonnegative dual y',
     "sum": '{"ascending":[0,...]} coefficients of sum from 1 to n in ascending powers',
     "integral": '{"ascending":[0,...]} coefficients of antiderivative in ascending powers',
+    "derivative": '{"ascending":[0,...]} coefficients of the derivative in ascending powers',
+    "determinant": '{"value":"rational"}',
+    "inverse": '{"matrix":[[...],...]} or {"nullspace":[...]} for a singular matrix',
+    "matrix_solve": '{"point":[...],"nullspace":[[...],...]} or {"contradiction":[row weights]}',
+    "rank": '{"value":integer}',
+    "interval": '{"interval":["lower","upper"]}',
+    "probability": '{"event_weight":"rational","total_weight":"1"}',
+    "expectation": '{"weighted":[...]} products of weights and values',
+    "variance": '{"mean":"rational","second_moment":"rational"}',
     "identity": '{"normalize":true} or {"point":[...]} refuting the identity',
+    "polynomial_gcd": '{"gcd":[...],"s":[...],"t":[...]} with gcd=s*lhs+t*rhs',
+    "squarefree": '{"scale":"rational","factors":[{"coefficients":[...],"multiplicity":1}]}',
     "sos": '{"squares":[{"base":"x-y","weight":"1/2"}]} or {"point":[...]} where polynomial is negative',
     "nonnegative": '{"negative":"1/2"} where the ratio is negative',
     "lp": '{"case":"optimal","x":[...],"y":[...]} for max c.x, Ax <= b, free x, nonnegative dual y',
+    "strict_lp": '{"case":"feasible","x":[...],"margin":"positive"} or {"case":"infeasible","certificate":LP certificate for the margin task}',
     "lean": '{"tactic":"omega"} or grind, simp, auto',
     "clique": '{"clique":[...],"bound":{"colors":[[...],...]}} with independent color classes',
+    "independent_set": "same certificate as clique, but for the complement graph",
+    "vertex_cover": "maximum independent-set certificate for the complement graph",
     "roots": '{"intervals":[["-1","1"]]} sorted disjoint open intervals each isolating one real root',
 }
 
@@ -71,7 +85,23 @@ class LocalChat:
             require(len(raw) <= LIMIT)
             reply = json.loads(raw)
             usage = reply.get("usage") or {}
-            counts = {k: v for k, v in usage.items() if type(v) is int}
+            require(type(usage) is dict, "invalid model usage")
+            counts = {}
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = usage.get(key)
+                if value is not None:
+                    require(
+                        type(value) is int and 0 <= value <= 10**12,
+                        "invalid model token usage",
+                    )
+                    counts[key] = value
+            if (
+                "total_tokens" not in counts
+                and {"prompt_tokens", "completion_tokens"} <= counts.keys()
+            ):
+                counts["total_tokens"] = (
+                    counts["prompt_tokens"] + counts["completion_tokens"]
+                )
             text = reply["choices"][0]["message"]["content"]
             if task["kind"] == "question":
                 text = dump({"plan": text} if feedback else equation(text))
@@ -102,7 +132,13 @@ class LocalMLX:
         try:
             run = subprocess.run(
                 [sys.executable, "-m", "solenoid.apple"],
-                input=dump({"path": self.path, "question": task["text"],"repair":feedback is not None}),
+                input=dump(
+                    {
+                        "path": self.path,
+                        "question": task["text"],
+                        "repair": feedback is not None,
+                    }
+                ),
                 text=True,
                 capture_output=True,
                 timeout=timeout,
