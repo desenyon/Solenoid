@@ -1,9 +1,12 @@
 """Budgeted search with shared Boolean obligations and checked artifact reuse."""
 
+from fractions import Fraction as Q
 from http.client import HTTPException
+from threading import Lock
 from time import monotonic
 
-from .data import digest, dump, load, require
+from .data import digest, dump, load, require, time_limit
+from .features import signature
 from .isolation import WorkerError, call
 from .ledger import VERSION
 from .reduce import derive
@@ -20,6 +23,7 @@ def grade(result):
 
 
 def replay(task, report, seconds=60):
+    time_limit(seconds)
     require(digest(task) == report["challenge"], "challenge changed")
     require(
         report["status"] in ("checked", "local-only", "interpreted"),
@@ -48,9 +52,15 @@ class Engine:
             "model baseline requires a loopback model",
         )
         self.policy = policy
+        self._lock = Lock()
 
     def solve(self, task, credits=40, seconds=60):
-        require(type(seconds) is int and 0 < seconds <= 3600, "invalid time limit")
+        # Per-run fields and SQLite connections are deliberately serialized.
+        with self._lock:
+            return self._solve(task, credits, seconds)
+
+    def _solve(self, task, credits=40, seconds=60):
+        time_limit(seconds)
         task = load(dump(task))
         start = monotonic()
         self.deadline = start + seconds
@@ -144,22 +154,38 @@ class Engine:
         return min(cost for _, cost, _ in ACTIONS[t["kind"]]) + 1
 
     def routes(self, t, key):
+        context = signature(t)
         if self.policy == "adaptive" and (artifact := self.ledger.lookup(key)):
-            yield "cache", 0, artifact
+            yield "cache", 0, artifact, {"context": context, "route": "exact-task"}
         actions = [(name, cost, None) for name, cost, _ in ACTIONS[t["kind"]]]
+        local = self.ledger.stats(context) if self.policy == "adaptive" else {}
+        metadata = {}
         if self.policy == "adaptive":
+            if t["kind"] == "lp" and (basis := self.ledger.lookup(basis_key(t))):
+                actions.append(("reuse", 1, basis))
 
             def score(entry):
                 name, cost, _ = entry
-                n, wins = self.stats.get(name, (0, 0))
-                # Smoothed action success per credit. Descriptive, not a causal estimator.
-                return (wins + 2) / (n + 4) / (cost + 1)
+                n, wins = local.get(name, (0, 0))
+                total, global_wins = self.stats.get(name, (0, 0))
+                # Four pseudo-observations shrink a new context toward global experience.
+                prior = Q(global_wins + 2, total + 4)
+                rate = (wins + 4 * prior) / (n + 4)
+                score = rate / (cost + 1)
+                metadata[name] = {
+                    "local": [n, wins],
+                    "global": [total, global_wins],
+                    "score": str(score),
+                }
+                return score
 
             actions.sort(key=score, reverse=True)
-            if t["kind"] == "lp" and (basis := self.ledger.lookup(basis_key(t))):
-                actions.insert(0, ("reuse", 1, basis))
             # Avoid probes which would make a more complete route unaffordable.
-            fallback = {"clique": "branch", "lp": "simplex"}.get(t["kind"])
+            fallback = {
+                "clique": "branch",
+                "independent_set": "complement_branch",
+                "lp": "simplex",
+            }.get(t["kind"])
             if fallback:
                 needed = next(cost + 1 for name, cost, _ in actions if name == fallback)
                 remaining = self.ledger.remaining(self.run)
@@ -167,28 +193,39 @@ class Engine:
                     actions = [
                         a
                         for a in actions
-                        if a[0] == fallback or remaining - a[1] >= needed
+                        if a[0] == fallback or remaining - (a[1] + 1) >= needed
                     ]
         if self.policy != "model":
-            yield from actions
+            for name, cost, artifact in actions:
+                yield (
+                    name,
+                    cost,
+                    artifact,
+                    {
+                        "context": context,
+                        **metadata.get(name, {}),
+                    },
+                )
         if self.model is not None:
-            yield "model", 8, None
+            yield "model", 8, None, {"context": context}
             if getattr(self.model, "repair", True):
-                yield "repair", 8, None
+                yield "repair", 8, None, {"context": context}
 
     def search(self, t, key):
         seen = set()
         feedback = None
-        for action, cost, artifact in self.routes(t, key):
+        for action, cost, artifact, routing in self.routes(t, key):
             if self.remaining() <= 0:
                 self.issues.append("deadline exhausted")
                 break
-            ticket = self.ledger.reserve(self.run, key, action, cost + 1)
+            ticket = self.ledger.reserve(
+                self.run, key, action, cost + 1, routing["context"]
+            )
             if ticket is None:
                 self.issues.append(f"{action}: insufficient credits")
                 continue
             start = monotonic()
-            detail = {}
+            detail = routing
             status = "failed"
             charged = None
             proof = None
@@ -242,6 +279,8 @@ class Engine:
                 HTTPException,
                 AttributeError,
             ) as exc:
+                if action == "cache":
+                    self.ledger.evict(key, artifact)
                 detail["error"] = str(exc)[:800]
                 self.issues.append(f"{action}: {exc}"[:850])
                 feedback = {
@@ -252,6 +291,9 @@ class Engine:
                 self.ledger.settle(
                     ticket, status, round((monotonic() - start) * 1000), detail, charged
                 )
+                if self.policy == "adaptive":
+                    n, wins = self.stats.get(action, (0, 0))
+                    self.stats[action] = (n + 1, wins + int(status == "checked"))
         if not self.issues:
             self.issues.append("no route produced a certificate")
         return None

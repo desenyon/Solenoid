@@ -17,7 +17,7 @@ class Ledger:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.scope = scope
-        self.db = sqlite3.connect(path, timeout=10)
+        self.db = sqlite3.connect(path, timeout=10, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
@@ -26,11 +26,29 @@ class Ledger:
             root TEXT, cap INTEGER, spent INTEGER DEFAULT 0, held INTEGER DEFAULT 0,
             status TEXT DEFAULT 'started', result TEXT, started TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY,run TEXT,goal TEXT,
-            action TEXT, reserved INTEGER, charged INTEGER, status TEXT, ms INTEGER, detail TEXT);
+            action TEXT, context TEXT NOT NULL DEFAULT '', reserved INTEGER,
+            charged INTEGER, status TEXT, ms INTEGER, detail TEXT);
         CREATE INDEX IF NOT EXISTS by_run ON attempts(run);
         CREATE TABLE IF NOT EXISTS cache(scope TEXT,version TEXT,goal TEXT,artifact TEXT,
             PRIMARY KEY(scope,version,goal));
+        CREATE TABLE IF NOT EXISTS route_outcomes(attempt INTEGER PRIMARY KEY,
+            scope TEXT,version TEXT,context TEXT,action TEXT,root_status TEXT,
+            root_credits INTEGER,root_ms INTEGER);
+        CREATE INDEX IF NOT EXISTS by_root_outcome
+            ON route_outcomes(scope,version,context,action);
         """)
+        # Serialize schema changes, then recheck: another opener may have migrated first.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(attempts)")}
+            if "context" not in columns:
+                self.db.execute(
+                    "ALTER TABLE attempts ADD COLUMN context TEXT NOT NULL DEFAULT ''"
+                )
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS by_context ON attempts(context, action)"
+            )
+            self.db.execute("PRAGMA user_version=3")
 
     def put(self, obj):
         key = digest(obj)
@@ -58,28 +76,44 @@ class Ledger:
             )
         return run
 
-    def reserve(self, run, goal, action, amount):
+    def reserve(self, run, goal, action, amount, context=""):
         require(type(amount) is int and amount >= 0)
+        require(type(context) is str and len(context) <= 200, "invalid task context")
         with self.db:
             changed = self.db.execute(
                 """UPDATE runs SET held=held+?
-                WHERE id=? AND spent+held+?<=cap AND status='started'""",
-                (amount, run, amount),
+                WHERE id=? AND scope=? AND spent+held+?<=cap AND status='started'""",
+                (amount, run, self.scope, amount),
             )
             if not changed.rowcount:
                 return None
             return self.db.execute(
-                """INSERT INTO attempts(run,goal,action,reserved,status)
-                    VALUES(?,?,?,?,'pending')""",
-                (run, goal, action, amount),
+                """INSERT INTO attempts(run,goal,action,context,reserved,status)
+                    VALUES(?,?,?,?,?,'pending')""",
+                (run, goal, action, context, amount),
             ).lastrowid
 
     def settle(self, ticket, status, ms, detail, charged=None):
-        require(status != "pending")
+        allowed = {
+            "failed",
+            "no_candidate",
+            "duplicate",
+            "checked",
+            "interpreted",
+            "local-only",
+            "interrupted",
+            "cancelled",
+            "unknown",
+        }
+        require(status in allowed, "invalid attempt status")
+        require(type(ms) is int and 0 <= ms <= 10**12, "invalid attempt timing")
+        require(type(detail) is dict, "invalid attempt detail")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
-                "SELECT * FROM attempts WHERE id=? AND status='pending'", (ticket,)
+                """SELECT a.* FROM attempts a JOIN runs r ON a.run=r.id
+                WHERE a.id=? AND a.status='pending' AND r.scope=?""",
+                (ticket, self.scope),
             ).fetchone()
             require(row is not None, "unknown or already settled ticket")
             # Missing usage and interrupted work consume the full reservation.
@@ -98,9 +132,12 @@ class Ledger:
             )
 
     def remaining(self, run):
-        return self.db.execute(
-            "SELECT cap-spent-held FROM runs WHERE id=?", (run,)
-        ).fetchone()[0]
+        row = self.db.execute(
+            "SELECT cap-spent-held FROM runs WHERE id=? AND scope=?",
+            (run, self.scope),
+        ).fetchone()
+        require(row is not None, "unknown run")
+        return row[0]
 
     def snapshot(self, run):
         row = self.db.execute(
@@ -122,10 +159,30 @@ class Ledger:
         key = self.put(report)
         with self.db:
             updated = self.db.execute(
-                "UPDATE runs SET result=?,status=? WHERE id=? AND held=0 AND status='started'",
-                (key, report["status"], run),
+                """UPDATE runs SET result=?,status=?
+                WHERE id=? AND scope=? AND held=0 AND status='started'""",
+                (key, report["status"], run, self.scope),
             )
             require(updated.rowcount, "pending or closed run")
+            attempts = self.db.execute(
+                "SELECT id,context,action FROM attempts WHERE run=?", (run,)
+            )
+            self.db.executemany(
+                """INSERT OR REPLACE INTO route_outcomes VALUES(?,?,?,?,?,?,?,?)""",
+                [
+                    (
+                        item["id"],
+                        self.scope,
+                        VERSION,
+                        item["context"],
+                        item["action"],
+                        report["status"],
+                        report["credits"],
+                        report["elapsed_ms"],
+                    )
+                    for item in attempts
+                ],
+            )
 
     def save(self, goal, proof):
         key = self.put(proof)
@@ -142,15 +199,89 @@ class Ledger:
         ).fetchone()
         return row[0] if row else None
 
-    def stats(self):
+    def evict(self, goal, artifact):
+        """Quarantine a failed cache candidate by removing only that exact mapping."""
+        with self.db:
+            self.db.execute(
+                "DELETE FROM cache WHERE scope=? AND version=? AND goal=? AND artifact=?",
+                (self.scope, VERSION, goal, artifact),
+            )
+
+    def recover(self, run):
+        """Charge and close interrupted reservations; never turn them into evidence."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT * FROM runs WHERE id=? AND scope=? AND status='started'",
+                (run, self.scope),
+            ).fetchone()
+            require(row is not None, "unknown or closed run")
+            pending = list(
+                self.db.execute(
+                    "SELECT * FROM attempts WHERE run=? AND status='pending'", (run,)
+                )
+            )
+            charged = sum(item["reserved"] for item in pending)
+            for item in pending:
+                self.db.execute(
+                    """UPDATE attempts SET charged=reserved,status='interrupted',ms=0,
+                    detail=? WHERE id=?""",
+                    (dump({"error": "interrupted reservation"}), item["id"]),
+                )
+            self.db.execute(
+                """UPDATE runs SET held=0,spent=spent+?,status='cancelled'
+                WHERE id=?""",
+                (charged, run),
+            )
+        return self.snapshot(run)
+
+    def stats(self, context=None):
+        clause = "AND a.context=?" if context is not None else ""
+        params = (
+            (self.scope, VERSION, context)
+            if context is not None
+            else (self.scope, VERSION)
+        )
         return {
             r[0]: (r[1], r[2])
             for r in self.db.execute(
-                """
-            SELECT action,COUNT(*),SUM(a.status='checked') FROM attempts a JOIN runs r ON a.run=r.id
-            WHERE r.scope=? AND r.version=? AND a.status!='pending' GROUP BY action""",
-                (self.scope, VERSION),
+                f"""
+            SELECT action,COUNT(*),SUM(a.status='checked')
+            FROM attempts a JOIN runs r ON a.run=r.id
+            WHERE r.scope=? AND r.version=? AND a.status!='pending' {clause}
+            GROUP BY action""",
+                params,
             )
+        }
+
+    def root_outcomes(self):
+        """Join attempts to final root outcomes; this is observational, not causal."""
+        rows = self.db.execute(
+            """SELECT o.*,a.status AS attempt_status,a.run FROM route_outcomes o
+            JOIN attempts a ON a.id=o.attempt
+            WHERE o.scope=? AND o.version=? ORDER BY o.attempt""",
+            (self.scope, VERSION),
+        )
+        return [dict(row) for row in rows]
+
+    def learning(self):
+        """Expose aggregated routing experience without benchmark labels or proof bodies."""
+        rows = self.db.execute(
+            """
+            SELECT a.context,a.action,COUNT(*) AS attempts,
+                SUM(a.status='checked') AS checked,
+                SUM(a.status IN ('checked','interpreted','local-only')) AS completed,
+                SUM(a.charged) AS credits,ROUND(AVG(a.ms),1) AS mean_ms
+            FROM attempts a JOIN runs r ON a.run=r.id
+            WHERE r.scope=? AND r.version=? AND a.status!='pending'
+            GROUP BY a.context,a.action ORDER BY a.context,a.action""",
+            (self.scope, VERSION),
+        )
+        return {
+            "scope": self.scope,
+            "version": VERSION,
+            "actions": [dict(r) for r in rows],
+            "root_outcomes": self.root_outcomes(),
         }
 
     def close(self):

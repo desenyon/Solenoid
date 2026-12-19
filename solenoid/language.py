@@ -3,11 +3,12 @@
 import re
 from fractions import Fraction as Q
 
-from . import numeric
+from . import calculus, numeric
 from .data import digest, fields, require
 
 SOLVERS = {
     "calculate": (numeric.calc_proof, numeric.check_calc),
+    "derivative": (calculus.solve, calculus.check),
     "integer": (numeric.integer, numeric.check_integer),
     "system": (numeric.eliminate, numeric.check_system),
 }
@@ -63,6 +64,11 @@ def translate(text):
         "",
         s.lower(),
     )
+    if m := re.fullmatch(r"(?:derivative of|differentiate) (.+)", q):
+        return {
+            "kind": "derivative",
+            "polynomial": m[1],
+        }, "Differentiate the polynomial with respect to x."
     if re.fullmatch(r"[0-9.+*/() \-]+", q):
         return calc(q), "Evaluate with exact rational arithmetic."
     if m := re.fullmatch(
@@ -133,18 +139,26 @@ def story(s):
     if len(nums) == 3 and re.search(
         r"\b(?:still have|have left|left|remaining)\b", question
     ):
+        initial = re.search(r"\b\d+(?:\.\d+)? (\w+)", body)
         events = re.findall(
-            r"\b(gave|ate|lost|spent|sold|removed|received|bought|added|found) (\d+(?:\.\d+)?)",
+            r"\b(gave|ate|lost|spent|sold|removed|received|bought|added|found) (\d+(?:\.\d+)?) (\w+)",
             body,
         )
-        if [v for _, v in events] == nums[1:] and " than " not in body:
+        if (
+            initial
+            and [v for _, v, _ in events] == nums[1:]
+            and all(noun == initial[1] for _, _, noun in events)
+            and " than " not in body
+        ):
             expr = nums[0] + "".join(
                 ("+" if verb in ("received", "bought", "added", "found") else "-") + v
-                for verb, v in events
+                for verb, v, _ in events
             )
             return calc(
                 expr
             ), "Track a single inventory through two successive changes."
+        if initial and [v for _, v, _ in events] == nums[1:]:
+            return None
     if (
         (
             m := re.fullmatch(
@@ -191,6 +205,24 @@ def story(s):
         return None
     a, b = nums
     diff = f"{a}-{b}" if Q(a) >= Q(b) else f"{b}-{a}"
+    named = re.search(r"\bdoes (\w+) .* than (\w+)", question)
+    amounts = {
+        name: value
+        for name, value in re.findall(
+            r"(\w+) (?:has|have) (\d+(?:\.\d+)?) " + re.escape(subject) + r"\b",
+            body,
+        )
+    }
+    if named and named[1] in amounts and named[2] in amounts:
+        target, anchor = amounts[named[1]], amounts[named[2]]
+        if "more" in question:
+            if Q(target) < Q(anchor):
+                return None
+            diff = f"{target}-{anchor}"
+        elif "fewer" in question or "less" in question:
+            if Q(target) > Q(anchor):
+                return None
+            diff = f"{anchor}-{target}"
     if re.search(
         r"\b(?:more|fewer|less|longer|shorter|taller|older)\b.*\bthan\b", question
     ) and not re.search(r"\b(?:each|times|per|some)\b", body):
@@ -208,6 +240,18 @@ def story(s):
         if re.search(
             r"\b(?:each|per|groups|sets|boxes|packs|bags|equally)\b", question
         ):
+            first = re.search(r"\b(\d+(?:\.\d+)?) (\w+)", body)
+            stated_rate = re.search(
+                r"\b(?:with|of) \d+(?:\.\d+)? \w+ (?:each|per)\b", body
+            )
+            if stated_rate and re.search(r"\b(?:each|per)\b", question):
+                return None
+            if (
+                first
+                and question.startswith(first[2])
+                and not re.search(r"\b(?:each|per)\b", question)
+            ):
+                return None
             if min(Q(a), Q(b)) > 0 and max(Q(a), Q(b)) % min(Q(a), Q(b)) == 0:
                 return (
                     calc(f"{a}/{b}" if Q(a) >= Q(b) else f"{b}/{a}"),

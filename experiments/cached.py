@@ -18,7 +18,7 @@ def run(model,name):
     answers={i:answer(q) for i,q,_ in tasks}
     pending=[(i,q) for i,q,_ in tasks if answers[i] is None]
     prefix=len(model.prefix)
-    fresh,generated=prefix,0
+    fresh,generated=(prefix if pending else 0),0
     with Path(".solenoid",name+"-cached.jsonl").open("w") as f:
         for offset in range(0,len(pending),24):
             batch=pending[offset:offset+24]

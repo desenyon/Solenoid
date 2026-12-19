@@ -1,5 +1,6 @@
 import http.server
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -67,8 +68,16 @@ class HarnessTests(unittest.TestCase):
         r = self.engine.solve(IDENTITY)
         self.assertEqual(self.engine.solve(IDENTITY, credits=1)["credits"], 1)
         self.ledger.save(r["challenge"], {"point": [1]})
-        self.assertEqual(self.engine.solve(IDENTITY, credits=1)["status"], "unknown")
-        self.assertTrue(self.engine.solve(IDENTITY)["result"]["value"])
+        retry = self.engine.solve(IDENTITY, credits=1)
+        self.assertEqual(retry["status"], "unknown")
+        retry = self.engine.solve(IDENTITY, credits=1)
+        self.assertNotIn("cache", retry["diagnostics"][0])
+        recovered = self.engine.solve(IDENTITY, credits=2)
+        self.assertTrue(recovered["result"]["value"])
+        self.assertEqual(
+            self.ledger.snapshot(recovered["run"])["attempts"][0]["action"],
+            "normalize",
+        )
 
     def test_basis_transfer_and_fallback(self):
         self.engine.solve(LP)
@@ -96,6 +105,80 @@ class HarnessTests(unittest.TestCase):
         self.engine.solve(LP)
         outside = dict(LP, b=[4, 4, 0])
         self.assertEqual(self.engine.solve(outside, 4)["result"]["value"], "2")
+
+    def test_failed_probe_cannot_starve_complete_fallback(self):
+        task = {
+            "kind": "clique",
+            "vertices": 5,
+            "edges": [[i, (i + 1) % 5] for i in range(5)],
+        }
+
+        def fail_color(op, *args, **kwargs):
+            if op == "color":
+                raise WorkerError("injected color failure")
+            return call(op, *args, **kwargs)
+
+        with patch("solenoid.engine.call", fail_color):
+            report = self.engine.solve(task, 7)
+        self.assertEqual(report["status"], "checked")
+        self.assertEqual(report["result"]["value"], 2)
+        self.assertEqual(
+            [a["action"] for a in self.ledger.snapshot(report["run"])["attempts"]],
+            ["branch"],
+        )
+
+    def test_contextual_action_learning(self):
+        first = {"kind": "sos", "variables": ["x", "y"], "polynomial": "(x-y)**4"}
+        second = {
+            "kind": "sos",
+            "variables": ["x", "y"],
+            "polynomial": "(3*x-3*y)**4",
+        }
+        cold = self.engine.solve(first)
+        warm = self.engine.solve(second)
+        self.assertEqual(cold["status"], "checked")
+        self.assertEqual(warm["status"], "checked")
+        cold_attempts = self.ledger.snapshot(cold["run"])["attempts"]
+        warm_attempts = self.ledger.snapshot(warm["run"])["attempts"]
+        self.assertEqual([a["action"] for a in cold_attempts], ["complete", "extract"])
+        self.assertEqual([a["action"] for a in warm_attempts], ["extract"])
+        self.assertEqual(cold["credits"], 3)
+        self.assertEqual(warm["credits"], 2)
+        self.assertEqual(cold_attempts[0]["context"], warm_attempts[0]["context"])
+        self.assertIn("score", warm_attempts[0]["detail"])
+        self.assertTrue(self.ledger.learning()["actions"])
+        outcomes = [
+            row for row in self.ledger.root_outcomes() if row["run"] == cold["run"]
+        ]
+        self.assertEqual(len(outcomes), 2)
+        self.assertEqual({row["root_status"] for row in outcomes}, {"checked"})
+        self.assertEqual({row["root_credits"] for row in outcomes}, {3})
+
+    def test_global_learning_updates_within_a_root(self):
+        task = {
+            "kind": "all",
+            "claims": [
+                IDENTITY,
+                {
+                    "kind": "identity",
+                    "variables": ["x", "y"],
+                    "lhs": "x+y",
+                    "rhs": "y+x",
+                },
+            ],
+        }
+        report = self.engine.solve(task)
+        self.assertEqual(report["status"], "checked")
+        attempts = self.ledger.snapshot(report["run"])["attempts"]
+        self.assertEqual(attempts[1]["detail"]["global"], [1, 1])
+
+    def test_engine_serializes_overlapping_solves(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reports = list(pool.map(self.engine.solve, [IDENTITY, FALSE]))
+        self.assertEqual({report["status"] for report in reports}, {"checked"})
+        self.assertEqual(len({report["run"] for report in reports}), 2)
+        self.assertTrue(reports[0]["result"]["value"])
+        self.assertFalse(reports[1]["result"]["value"])
 
     def test_reduction_checked_at_root(self):
         t = {
@@ -200,6 +283,43 @@ class HarnessTests(unittest.TestCase):
 
 
 class AccountingTests(unittest.TestCase):
+    def test_legacy_attempts_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.sqlite"
+            db = sqlite3.connect(path)
+            db.execute(
+                """CREATE TABLE attempts(id INTEGER PRIMARY KEY,run TEXT,goal TEXT,
+                action TEXT,reserved INTEGER,charged INTEGER,status TEXT,ms INTEGER,detail TEXT)"""
+            )
+            db.close()
+            ledger = Ledger(path)
+            try:
+                columns = {
+                    row[1] for row in ledger.db.execute("PRAGMA table_info(attempts)")
+                }
+                self.assertIn("context", columns)
+            finally:
+                ledger.close()
+
+            concurrent = Path(tmp) / "concurrent.sqlite"
+            db = sqlite3.connect(concurrent)
+            db.execute(
+                """CREATE TABLE attempts(id INTEGER PRIMARY KEY,run TEXT,goal TEXT,
+                action TEXT,reserved INTEGER,charged INTEGER,status TEXT,ms INTEGER,detail TEXT)"""
+            )
+            db.close()
+
+            def open_ledger(_):
+                local = Ledger(concurrent)
+                local.close()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(open_ledger, range(16)))
+            db = sqlite3.connect(concurrent)
+            columns = [row[1] for row in db.execute("PRAGMA table_info(attempts)")]
+            self.assertEqual(columns.count("context"), 1)
+            db.close()
+
     def test_atomic_reservations(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "history.sqlite"
@@ -225,3 +345,39 @@ class AccountingTests(unittest.TestCase):
                 db.settle(ids[2], "retry", 1, {})
             self.assertEqual(db.snapshot(run)["held"], 0)
             db.close()
+
+    def test_scope_mutation_and_settlement_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.sqlite"
+            owner, other = Ledger(path, "owner"), Ledger(path, "other")
+            try:
+                run = owner.begin(IDENTITY, 5)
+                self.assertIsNone(other.reserve(run, digest(IDENTITY), "model", 2))
+                ticket = owner.reserve(run, digest(IDENTITY), "model", 2)
+                for status, ms in [("unknown", -1), ("nonsense", 0), ("checked", True)]:
+                    with (
+                        self.subTest(status=status, ms=ms),
+                        self.assertRaises(ValueError),
+                    ):
+                        owner.settle(ticket, status, ms, {})
+                with self.assertRaises(ValueError):
+                    other.settle(ticket, "failed", 0, {})
+                with self.assertRaises(ValueError):
+                    other.finish(run, {"status": "unknown"})
+                self.assertEqual(owner.snapshot(run)["held"], 2)
+            finally:
+                owner.close()
+                other.close()
+
+    def test_interrupted_reservation_recovery(self):
+        ledger = Ledger()
+        try:
+            run = ledger.begin(IDENTITY, 5)
+            ledger.reserve(run, digest(IDENTITY), "model", 3)
+            snapshot = ledger.recover(run)
+            self.assertEqual(snapshot["held"], 0)
+            self.assertEqual(snapshot["spent"], 3)
+            self.assertEqual(snapshot["status"], "cancelled")
+            self.assertEqual(snapshot["attempts"][0]["status"], "interrupted")
+        finally:
+            ledger.close()

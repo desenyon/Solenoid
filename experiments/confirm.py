@@ -25,7 +25,7 @@ def evaluate(name,models):
     stats={}
     for tag,model in models.items():
         pending=[(i,q) for i,q,_ in tasks if results[i] is None]
-        count=Counter(calls=len(pending),input=len(model.prefix),output=0)
+        count=Counter(calls=len(pending),input=len(model.prefix) if pending else 0,output=0)
         for offset in range(0,len(pending),24):
             batch=pending[offset:offset+24]
             records=model.batch([q for _,q in batch])

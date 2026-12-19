@@ -7,8 +7,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from .data import LIMIT, dump, fields, load, require
+from .data import LIMIT, digest, dump, fields, load, require, time_limit
 from .engine import Engine, replay
+from .evaluation import compare
 from .isolation import WorkerError, call
 from .ledger import Ledger
 from .model import LocalChat, LocalMLX
@@ -24,31 +25,69 @@ def read(name):
 def benchmark(engine, cases, credits, seconds):
     require(type(cases) is list and 0 < len(cases) <= 1000, "expected 1..1000 tasks")
     rows = []
+    seen = set()
+    prepared = []
     for case in cases:
-        fields(case, "id", "task", "expected")
-        result = engine.solve(case["task"], credits, seconds)
-        verdict = result["status"]
-        if verdict == "checked":
+        fields(
+            case,
+            *(
+                ("id", "task", "expected", "family")
+                if "family" in case
+                else ("id", "task", "expected")
+            ),
+        )
+        task = case["task"]
+        family = case.get(
+            "family", task.get("kind", "unknown") if type(task) is dict else "unknown"
+        )
+        require(
+            type(case["id"]) is str and case["id"] and type(family) is str and family,
+            "invalid task ID or family",
+        )
+        require(case["id"] not in seen, "duplicate task ID")
+        seen.add(case["id"])
+        prepared.append((case, task, family))
+    for case, task, family in prepared:
+        result = engine.solve(task, credits, seconds)
+        status = result["status"]
+        verdict = status
+        if status in ("checked", "interpreted"):
             value = result["result"]["value"]
             verdict = "pass" if dump(value) == dump(case["expected"]) else "wrong"
         rows.append(
             {
                 "id": case["id"],
+                "family": family,
+                "challenge": digest(task),
+                "expected": digest(case["expected"]),
+                "status": status,
                 "verdict": verdict,
                 **{k: result[k] for k in ("run", "credits", "elapsed_ms")},
             }
         )
-    total = sum(r["credits"] for r in rows)
-    passed = sum(r["verdict"] == "pass" for r in rows)
-    return {
-        "policy": engine.policy,
-        "passed": passed,
-        "assigned": len(rows),
-        "credits": total,
-        "wrong": sum(r["verdict"] == "wrong" for r in rows),
-        "elapsed_ms": sum(r["elapsed_ms"] for r in rows),
-        "rows": rows,
+
+    def scorecard(group):
+        def count(status, verdict):
+            return sum(r["status"] == status and r["verdict"] == verdict for r in group)
+
+        return {
+            "passed": count("checked", "pass"),
+            "assigned": len(group),
+            "credits": sum(r["credits"] for r in group),
+            "wrong": count("checked", "wrong"),
+            "interpreted_passed": count("interpreted", "pass"),
+            "interpreted_wrong": count("interpreted", "wrong"),
+            "local_only": sum(r["status"] == "local-only" for r in group),
+            "unresolved": sum(r["verdict"] not in ("pass", "wrong") for r in group),
+            "elapsed_ms": sum(r["elapsed_ms"] for r in group),
+        }
+
+    output = {"schema": 1, "policy": engine.policy, **scorecard(rows), "rows": rows}
+    output["families"] = {
+        family: scorecard([r for r in rows if r["family"] == family])
+        for family in sorted({r["family"] for r in rows})
     }
+    return output
 
 
 def claim(goal, given):
@@ -69,12 +108,39 @@ def claim(goal, given):
 def main():
     p = argparse.ArgumentParser(prog="solenoid", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ("ask", "prove", "solve", "check", "replay", "bench", "trace", "report"):
+    for cmd in (
+        "ask",
+        "prove",
+        "solve",
+        "check",
+        "replay",
+        "bench",
+        "compare",
+        "trace",
+        "report",
+        "recover",
+        "stats",
+    ):
         s = sub.add_parser(cmd)
-        if cmd in ("ask", "prove", "solve", "bench", "trace", "report"):
+        if cmd in (
+            "ask",
+            "prove",
+            "solve",
+            "bench",
+            "trace",
+            "report",
+            "recover",
+            "stats",
+        ):
             s.add_argument("--db", default=".solenoid/history.sqlite")
             s.add_argument("--scope", default="default")
-        if cmd in ("trace", "report"):
+        if cmd == "compare":
+            s.add_argument("baseline", help="baseline benchmark JSON")
+            s.add_argument("candidate", help="candidate benchmark JSON")
+            continue
+        if cmd == "stats":
+            continue
+        if cmd in ("trace", "report", "recover"):
             s.add_argument("run")
             continue
         if cmd == "ask":
@@ -109,7 +175,10 @@ def main():
     ledger = None
     try:
         rc = 0
-        if args.cmd in ("replay", "check"):
+        if args.cmd == "compare":
+            output = compare(read(args.baseline), read(args.candidate))
+        elif args.cmd in ("replay", "check"):
+            time_limit(args.seconds)
             task = read(args.file)
             proof = read(args.evidence)
             output = (
@@ -119,7 +188,11 @@ def main():
             )
         else:
             ledger = Ledger(args.db, args.scope)
-            if args.cmd in ("trace", "report"):
+            if args.cmd == "stats":
+                output = ledger.learning()
+            elif args.cmd == "recover":
+                output = ledger.recover(args.run)
+            elif args.cmd in ("trace", "report"):
                 output = ledger.snapshot(args.run)
                 if args.cmd == "report":
                     output = ledger.get(output["result"])
@@ -140,11 +213,13 @@ def main():
                     else read(args.file)
                 )
                 if args.cmd in ("ask", "solve", "prove"):
+                    call("validate", task, min(6, args.seconds))
                     output = engine.solve(task, args.credits, args.seconds)
                     rc = int(output["status"] == "unknown")
                 else:
                     output = benchmark(engine, task, args.credits, args.seconds)
-                    rc = int(output["passed"] < output["assigned"])
+                    matched = output["passed"] + output["interpreted_passed"]
+                    rc = int(matched < output["assigned"])
         print(json.dumps(output, indent=2))
         return rc
     except (

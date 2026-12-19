@@ -1,0 +1,4 @@
+{
+  "kind": "derivative",
+  "polynomial": "x**4/4 + 2*x**3 - 5*x + 7"
+}

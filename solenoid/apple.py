@@ -42,6 +42,8 @@ class EquationModel:
         )
 
     def batch(self, texts):
+        if not texts:
+            return []
         import mlx_lm as lm
 
         n = len(self.prefix)
