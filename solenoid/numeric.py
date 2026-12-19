@@ -99,12 +99,13 @@ def parse_integer(t):
             "factorial",
             "mod_inverse",
             "crt",
+            "factor",
         )
     )
     require(
         type(args) is list
         and len(args)
-        == (1 if op in ("prime", "composite", "factorial") else 4 if op == "crt" else 2)
+        == (1 if op in ("prime", "composite", "factorial", "factor") else 4 if op == "crt" else 2)
     )
     require(
         all(type(v) is int and abs(v) <= 10**12 for v in args),
@@ -151,6 +152,24 @@ def integer(t):
         lcm = m1 // g * m2
         step = ((r2 - r1) // g * pow(m1 // g, -1, m2 // g)) % (m2 // g)
         return {"value": str((r1 + m1 * step) % lcm), "modulus": str(lcm)}
+    if op == "factor":
+        n = args[0]
+        if n == 0:
+            return {"zero": True}
+        sign, remaining = (-1 if n < 0 else 1), abs(n)
+        factors = []
+        p = 2
+        while p * p <= remaining:
+            exponent = 0
+            while remaining % p == 0:
+                remaining //= p
+                exponent += 1
+            if exponent:
+                factors.append([p, exponent])
+            p = 3 if p == 2 else p + 2
+        if remaining > 1:
+            factors.append([remaining, 1])
+        return {"sign": sign, "factors": factors}
     fn = {"choose": math.comb, "permute": math.perm, "factorial": math.factorial}
     return {"value": str(fn[op](*args))}
 
@@ -217,6 +236,31 @@ def check_integer(t, p):
             and x % m2 == r2 % m2
         )
         return exact(str(x), modulus=str(modulus))
+    if op == "factor":
+        n = args[0]
+        if "zero" in p:
+            fields(p, "zero")
+            require(p["zero"] is True and n == 0)
+            return exact("0")
+        fields(p, "sign", "factors")
+        require(n != 0 and p["sign"] in (-1, 1))
+        require(type(p["factors"]) is list)
+        value = p["sign"]
+        previous = 1
+        for pair in p["factors"]:
+            require(type(pair) is list and len(pair) == 2)
+            prime, exponent = pair
+            require(
+                type(prime) is int
+                and prime > previous
+                and type(exponent) is int
+                and exponent > 0
+                and all(prime % i for i in range(2, math.isqrt(prime) + 1))
+            )
+            value *= prime**exponent
+            previous = prime
+        require(value == n)
+        return exact({"sign": p["sign"], "factors": p["factors"]})
     fields(p, "value")
     n, k = args[0], args[-1]
     denominator = math.prod(range(1, k + 1)) if op == "choose" else 1

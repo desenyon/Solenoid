@@ -265,6 +265,23 @@ class ExactTests(unittest.TestCase):
             proof = numeric.integer(task)
             self.assertEqual(numeric.check_integer(task, proof)["value"], expected)
 
+    def test_integer_factorization(self):
+        for n, expected in [
+            (360, {"sign": 1, "factors": [[2, 3], [3, 2], [5, 1]]}),
+            (-12, {"sign": -1, "factors": [[2, 2], [3, 1]]}),
+            (1, {"sign": 1, "factors": []}),
+            (13, {"sign": 1, "factors": [[13, 1]]}),
+            (0, "0"),
+        ]:
+            task = {"kind": "integer", "operation": "factor", "args": [n]}
+            proof = numeric.integer(task)
+            self.assertEqual(numeric.check_integer(task, proof)["value"], expected)
+        with self.assertRaises(ValueError):
+            numeric.check_integer(
+                {"kind": "integer", "operation": "factor", "args": [12]},
+                {"sign": 1, "factors": [[4, 1], [3, 1]]},
+            )
+
     def test_inputs(self):
         for raw in ['{"a":1,"a":2}', "NaN", "1.1"]:
             with self.assertRaises(ValueError):

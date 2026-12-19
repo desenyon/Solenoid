@@ -106,6 +106,8 @@ def translate(text):
         return integer(
             "permute" if m[1] == "arrange" else "choose", m[3], m[2]
         ), "Choose distinct elements. Order matters only for arrangements."
+    if m := re.fullmatch(r"(?:factor|factorize|factorise) (-?\d+)", q):
+        return integer("factor", m[1]), "Factor into verified positive prime powers."
     if m := re.fullmatch(r"(\d+)!", q):
         return integer("factorial", m[1]), "Evaluate the factorial."
     if m := re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:percent|%) of (\d+(?:\.\d+)?)", q):

@@ -107,6 +107,15 @@ class InterpretedAnswerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate task ID"):
             benchmark(UnusedEngine(), [case, case], 40, 60)
 
+    def test_integer_factorization_question(self):
+        task = {"kind": "question", "text": "Factor 360"}
+        report = self.engine.solve(task)
+        self.assertEqual(report["status"], "interpreted")
+        self.assertEqual(
+            replay(task, report)["value"],
+            {"sign": 1, "factors": [[2, 3], [3, 2], [5, 1]]},
+        )
+
     def test_polynomial_derivative_question(self):
         task = {"kind": "question", "text": "What is the derivative of x**3 + 2*x?"}
         report = self.engine.solve(task)

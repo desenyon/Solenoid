@@ -6,7 +6,7 @@ from .data import LIMIT, dump, require
 from .prompts import EXPRESSION, PLAN, equation
 
 SHAPES = {
-    "integer": '{"weights":[s,t]} for gcd/lcm/mod_inverse, {"divisor":d} for prime/composite (null if none), {"quotient":q,"remainder":r} for remainder, {"value":"x","modulus":"m"} or {"inconsistent":true} for crt, otherwise {"value":"n"}',
+    "integer": '{"weights":[s,t]} for gcd/lcm/mod_inverse, {"divisor":d} for prime/composite (null if none), {"quotient":q,"remainder":r} for remainder, {"value":"x","modulus":"m"} or {"inconsistent":true} for crt, {"sign":±1,"factors":[[p,e],...]} or {"zero":true} for factor, otherwise {"value":"n"}',
     "calculate": '{"value":"rational"}',
     "system": '{"point":[...],"weights":[...]} feasible assignment and row weights isolating the requested variable',
     "products": '{"point":[...],"products":[{"weight":"1","factors":[0,1]}]} positive weighted products of slacks b-Ax with zero-based indices. Include a feasible point. For a negative witness send just point.',
