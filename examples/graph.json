@@ -1,0 +1,10 @@
+{
+  "kind":"all",
+  "claims":[
+    {"kind":"sos","variables":["x","y"],"polynomial":"(x-y)**4"},
+    {"kind":"any","claims":[
+      {"kind":"identity","variables":["x","y"],"lhs":"(x+y)**2","rhs":"x**2+y**2"},
+      {"kind":"nonnegative","numerator":"x**4-2*x**2+1","denominator":"x**2+1"}
+    ]}
+  ]
+}

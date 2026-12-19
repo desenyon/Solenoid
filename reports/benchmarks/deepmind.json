@@ -1,0 +1,50 @@
+{
+  "algebra__linear_1d.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.967,
+    "sample_miss_indices": []
+  },
+  "algebra__linear_2d.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 1.859,
+    "sample_miss_indices": []
+  },
+  "arithmetic__mixed.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.955,
+    "sample_miss_indices": []
+  },
+  "numbers__div_remainder.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.139,
+    "sample_miss_indices": []
+  },
+  "numbers__gcd.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.163,
+    "sample_miss_indices": []
+  },
+  "numbers__is_prime.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 5.368,
+    "sample_miss_indices": []
+  },
+  "numbers__lcm.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.193,
+    "sample_miss_indices": []
+  },
+  "polynomials__evaluate.txt": {
+    "correct": 9900,
+    "total": 9900,
+    "seconds": 0.88,
+    "sample_miss_indices": []
+  }
+}

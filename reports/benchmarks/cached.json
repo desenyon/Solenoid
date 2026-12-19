@@ -1,0 +1,25 @@
+{
+  "setup_seconds": 1.958,
+  "svamp": {
+    "assigned": 160,
+    "correct": 89,
+    "unknown": 15,
+    "wrong": 56,
+    "model_calls": 140,
+    "prefix": 244,
+    "fresh_prompt_tokens": 6825,
+    "output_tokens": 1249,
+    "elapsed_s": 13.125
+  },
+  "gsm8k": {
+    "assigned": 64,
+    "correct": 20,
+    "unknown": 13,
+    "wrong": 31,
+    "model_calls": 64,
+    "prefix": 244,
+    "fresh_prompt_tokens": 4360,
+    "output_tokens": 1356,
+    "elapsed_s": 9.909
+  }
+}

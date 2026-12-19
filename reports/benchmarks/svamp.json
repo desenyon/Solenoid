@@ -1,0 +1,42 @@
+{
+  "rules": {
+    "unknown": 140,
+    "total": 160,
+    "correct": 17,
+    "wrong": 3
+  },
+  "direct": {
+    "wrong": 86,
+    "total": 160,
+    "calls": 160,
+    "input": 11221,
+    "output": 1251,
+    "correct": 74
+  },
+  "equation": {
+    "wrong": 57,
+    "total": 160,
+    "calls": 160,
+    "input": 46421,
+    "output": 1362,
+    "correct": 87,
+    "unknown": 16
+  },
+  "hybrid": {
+    "wrong": 56,
+    "total": 160,
+    "calls": 140,
+    "input": 40741,
+    "output": 1249,
+    "correct": 89,
+    "unknown": 15
+  },
+  "paired": {
+    "direct_wrong_hybrid_wrong": 42,
+    "direct_correct_hybrid_correct": 54,
+    "direct_wrong_hybrid_correct": 35,
+    "direct_correct_hybrid_wrong": 14,
+    "direct_correct_hybrid_unknown": 6,
+    "direct_wrong_hybrid_unknown": 9
+  }
+}

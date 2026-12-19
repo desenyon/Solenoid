@@ -1,0 +1,22 @@
+[
+ {"id":"binomial","task":{"kind":"identity","variables":["x","y"],"lhs":"(x+y)**3","rhs":"x**3+3*x*y*(x+y)+y**3"},"expected":true},
+ {"id":"false identity","task":{"kind":"identity","variables":["x"],"lhs":"x**3","rhs":"x"},"expected":false},
+ {"id":"quartic square","task":{"kind":"sos","variables":["x","y"],"polynomial":"(x-y)**4"},"expected":true},
+ {"id":"sum of squares","task":{"kind":"sos","variables":["x","y"],"polynomial":"x**2-2*x*y+3*y**2"},"expected":true},
+ {"id":"indefinite","task":{"kind":"sos","variables":["x","y"],"polynomial":"x*y"},"expected":false},
+ {"id":"denominator exclusion","task":{"kind":"roots","numerator":"(x-1)**3","denominator":"x-1"},"expected":[]},
+ {"id":"pole sign","task":{"kind":"nonnegative","numerator":"x-1","denominator":"x+1"},"expected":false},
+ {"id":"narrow negative","task":{"kind":"nonnegative","numerator":"(100*x-13)**2-1/10000","denominator":"1"},"expected":false},
+ {"id":"positive rational","task":{"kind":"nonnegative","numerator":"(x-2)**4","denominator":"x**2+1"},"expected":true},
+ {"id":"cubes","task":{"kind":"sum","polynomial":"x**3"},"expected":["0","0","1/4","1/2","1/4"]},
+ {"id":"definite integral","task":{"kind":"integral","polynomial":"x**2+2*x","lower":"-1/2","upper":"1/2"},"expected":"1/12"},
+ {"id":"base LP","task":{"kind":"lp","A":[[2,1],[1,2]],"b":[4,4],"c":[1,1]},"expected":"8/3"},
+ {"id":"perturbed LP","task":{"kind":"lp","A":[[2,1],[1,2]],"b":[4,5],"c":[1,1]},"expected":"3"},
+ {"id":"contradiction","task":{"kind":"lp","A":[[1],[-1]],"b":[1,-2],"c":[0]},"expected":"infeasible"},
+ {"id":"ray","task":{"kind":"lp","A":[[-1]],"b":[-1],"c":[1]},"expected":"unbounded"},
+ {"id":"odd cycle","task":{"kind":"clique","vertices":5,"edges":[[0,1],[1,2],[2,3],[3,4],[4,0]]},"expected":2},
+ {"id":"shared obligation","task":{"kind":"all","claims":[{"kind":"nonnegative","numerator":"(x-2)**4","denominator":"x**2+1"},{"kind":"identity","variables":["x"],"lhs":"x+x","rhs":"2*x"}]},"expected":true},
+ {"id":"disjunction","task":{"kind":"any","claims":[{"kind":"sos","variables":["x","y"],"polynomial":"x*y"},{"kind":"identity","variables":["x"],"lhs":"x+x","rhs":"2*x"}]},"expected":true},
+ {"id":"prove","task":{"kind":"prove","variables":["x","y"],"assume":[["2*x+y","<=","4"],["x+2*y","<=","4"]],"show":["x+y","<=","8/3"]},"expected":true},
+ {"id":"products","task":{"kind":"prove","variables":["x","y"],"assume":[["x",">=","0"],["y",">=","0"],["x+y","<=","1"]],"show":["x**2+y**2","<=","x+y"]},"expected":true}
+]
