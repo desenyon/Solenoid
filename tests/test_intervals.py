@@ -35,6 +35,20 @@ class IntervalTests(unittest.TestCase):
                 }
             )
 
+    def test_interval_expression_tree(self):
+        task = {
+            "kind": "interval_expression",
+            "expression": "(x+2)**2/y",
+            "intervals": {"x": ["-1", "2"], "y": ["2", "4"]},
+        }
+        proof = intervals.solve_expression(task)
+        self.assertEqual(intervals.check_expression(task, proof)["value"], ["1/4", "8"])
+        with self.assertRaises(ValueError):
+            intervals.check_expression(task, {"interval": [0, 0]})
+        task["intervals"]["y"] = [-1, 1]
+        with self.assertRaisesRegex(ValueError, "contains zero"):
+            intervals.solve_expression(task)
+
     def test_engine_replay(self):
         task = {
             "kind": "interval",

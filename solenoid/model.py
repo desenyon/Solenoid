@@ -19,6 +19,7 @@ SHAPES = {
     "matrix_solve": '{"point":[...],"nullspace":[[...],...]} or {"contradiction":[row weights]}',
     "rank": '{"value":integer}',
     "interval": '{"interval":["lower","upper"]}',
+    "interval_expression": '{"interval":["lower","upper"]}',
     "probability": '{"event_weight":"rational","total_weight":"1"}',
     "expectation": '{"weighted":[...]} products of weights and values',
     "variance": '{"mean":"rational","second_moment":"rational"}',
