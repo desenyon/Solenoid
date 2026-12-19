@@ -1,4 +1,4 @@
-"""One request per process. Never accept executable solver or checker code."""
+"""Strict data worker. Requests never contain executable solver or checker code."""
 
 import resource
 import sys
@@ -26,14 +26,20 @@ def handle(request):
     raise ValueError("unknown action")
 
 
+def process(raw):
+    try:
+        result = dump({"ok": handle(load(raw))})
+        require(len(result) <= LIMIT // 2, "worker result too large")
+    except Exception as exc:  # noqa: BLE001 - worker boundary returns failures as data
+        result = dump({"error": str(exc)[:800] or type(exc).__name__})
+    return result
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CPU, (30, 31))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
-    try:
-        result = dump({"ok": handle(load(sys.stdin.buffer.read(LIMIT + 1)))})
-        require(len(result) <= LIMIT // 2, "worker result too large")
-    except Exception as exc:  # noqa: BLE001 - worker boundary returns failures as data
-        result = dump({"error": str(exc)[:800] or type(exc).__name__})
-    print(result, flush=True)
+    # EOF closes a fresh one-shot worker; a pool sends the next independent request.
+    for raw in sys.stdin.buffer:
+        print(process(raw), flush=True)
