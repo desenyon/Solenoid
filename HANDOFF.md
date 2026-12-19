@@ -1,13 +1,20 @@
 # Solenoid checkpoint · December 18, 2026
 
-**Paused at the owner's request.** No jobs or reruns are queued. Resume only on an explicit request. This is a work-in-progress checkpoint. See [README](README.md) for the first implementation, [architecture](reports/solenoid-v2.md) for the longer plan and [benchmark artifacts](reports/benchmarks/) for the latest evidence.
+**Resumed on December 18, 2026.** The interpreted-answer hardening milestone and the first large correctness/performance expansion are complete. No background jobs or model reruns are queued. See [README](README.md), the [293-item upgrade programme](reports/Solenoid%20math%20harness%20upgrades.md), and [benchmark artifacts](reports/benchmarks/).
 
 ## What changed since the README
 
 - The new `ask` command supports bounded English templates, arithmetic stories, simultaneous affine equations, polynomial evaluation, percentages and elementary counting and integer questions. New structured kinds are `calculate`, `integer`, `system` and `question`. See [numeric.py](solenoid/numeric.py) and [language.py](solenoid/language.py).
 - English answers have status **interpreted**. The exact calculation is replayable. The translation may be wrong. These answers stay outside the verified cache. For linear systems, a feasible point plus weights on the equations certify a unique target value. Alternate assignments or a contradiction certify other outcomes.
 - Local inference is optional. [MLX](solenoid/apple.py) translates to bounded arithmetic and can retry with named steps. The benchmark runner reuses the fixed system prefix. The single-question CLI starts a fresh subprocess for each model call. Rules run without model weights. Never execute model-generated code.
-- The README and [previous test results](reports/implementation.md) predate this language work. The full unit suite was **not rerun after these changes**. No paid inference was used.
+- Interpreted answers now have regression tests for replay, tampering, malformed expressions, named-step dependencies, answer leakage, ambiguous stories and underdetermined or contradictory systems. The general benchmark reports `interpreted_passed` and `interpreted_wrong` separately from checked results. The README documents the new tasks and evidence boundary.
+- The adaptive router now learns action outcomes by structural task context with global shrinkage. Attempts record exact routing scores, `stats` exposes aggregated experience, and legacy databases migrate automatically. Exact-task evidence caching remains separate from contextual routing.
+- Polynomial derivatives are available as checked structured tasks and interpreted English questions. `compare` reports paired wins, regressions, per-family changes, credit/time speedups and exact yield ratios; benchmarks include per-family scorecards.
+- A deep audit added fixes for high-degree rational signs, arithmetic growth, canonical calculus answers, primitive constants, fallback budgeting, cache eviction, concurrent migration, scope isolation, recovery, strict JSON, benchmark integrity and incorrect English quantity selection.
+- New checked lanes cover matrix determinants/inverses, maximum independent sets, minimum vertex covers, finite probability/expectation/variance, modular inverses and non-coprime two-equation CRT.
+- Stateless persistent workers are now the default; `SOLENOID_FRESH_WORKER=1` retains one-process-per-call execution. On the development suite, pooled and fresh runs both passed 20/20 with 72 credits; summed task time was 57 ms versus 3,336 ms.
+- General matrix solve/rank, polynomial GCD and squarefree factorization, strict linear feasibility, and exact rational interval arithmetic are now checked task lanes. Attempts join to final root outcomes, and CLI exit codes have subprocess regression tests.
+- The full suite now passes 74 tests, with the opt-in Lean comparator skipped. Ruff passes. The seven-question example benchmark matches all seven labels as interpreted results. No paid inference was used.
 
 ## Quick restart
 
@@ -42,6 +49,7 @@ uv run python experiments/public_bench.py gsm8k
 
 | Evaluation | Outcome |
 |---|---|
+| Persistent versus fresh workers | Identical 20/20 checked results and 72 credits; 57 ms versus 3,336 ms summed task time on one development run. Not a held-out capability claim. |
 | [DeepMind interpolation](reports/benchmarks/deepmind.json) | 79,200 / 79,200 on eight selected template families. Each has 10,000 items. The first 100 per family were development data. Deterministic in-process parser and checker only. |
 | [SVAMP](reports/benchmarks/svamp.json) | First sample of 160. Direct numeric baseline 74 correct, equation-only 87, rules plus equation 89 with 56 wrong and 15 unknown. |
 | [GSM8K](reports/benchmarks/gsm8k.json) | First sample of 64. Direct 4 correct, hybrid 20 with 31 wrong and 13 unknown. |
@@ -50,9 +58,10 @@ uv run python experiments/public_bench.py gsm8k
 
 These are development experiments, not full leaderboard evaluations. DeepMind is a [mirror](https://huggingface.co/datasets/cesare-montresor/DeepMind-Mathematics-Dataset) of selected [mathematics_dataset](https://github.com/google-deepmind/mathematics_dataset) modules. [SVAMP](https://github.com/arkilpatel/SVAMP) and [GSM8K](https://github.com/openai/grade-school-math) use seeded samples after the first 100 rows. The second sample excludes exact question text from the development and first samples. Related templates and model training contamination remain possible. Prompt wording, token budgets and scoring affect comparisons. The direct baseline extracts the last number. The hybrid is graded on exact rational answer equality. Public runs called the underlying language and checker functions in process, bypassing per-item CLI and ledger overhead.
 
-## First work after resumption
+## Remaining work
 
-1. Add regression tests for interpreted grades and replay, malformed expressions, named steps, dependency errors, underdetermined systems, contradictory systems, answer leakage and ambiguous stories. Rerun the original suite and CLI packaging checks.
-2. Investigate incorrect quantity selection, units and the very low return on named-step repair. Compare against a stronger baseline at matched tokens. Keep the two measured samples frozen and reserve new families for subsequent comparisons.
-3. Update the README and integrate separate interpreted-answer scoring into the general bench command. Its existing scorecard counts only checked results. Continue strict Linux Lean verification and Mathlib work separately. No strict Linux run has been completed.
+1. Investigate incorrect quantity selection, units and the very low return on named-step repair. Compare against a stronger baseline at matched tokens. Keep the two measured samples frozen and reserve new families for subsequent comparisons.
+2. Run strict Linux Lean verification and continue Mathlib work separately. No strict Linux run has been completed.
+3. Expand held-out evaluation and real local-model telemetry. The current public samples are development experiments, not broad natural-language coverage or leaderboard results.
+4. Continue the dependency-ordered [upgrade programme](reports/Solenoid%20math%20harness%20upgrades.md): route-template learning from root outcomes, complete rational solution sets, algebraic-number arithmetic, richer interval expression trees, and stronger sandboxing are the next major slices.
 
