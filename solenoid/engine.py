@@ -180,6 +180,22 @@ class Engine:
                 return score
 
             actions.sort(key=score, reverse=True)
+            templates = self.ledger.templates(context)
+            if (
+                actions
+                and templates
+                and self.ledger.failed_route(context, actions[0][0])
+            ):
+                preferred = templates[0]["route"].split(">")
+                actions.sort(
+                    key=lambda entry: (
+                        preferred.index(entry[0])
+                        if entry[0] in preferred
+                        else len(preferred)
+                    )
+                )
+                for name, _, _ in actions:
+                    metadata[name]["route_template"] = templates[0]["route"]
             # Avoid probes which would make a more complete route unaffordable.
             fallback = {
                 "clique": "branch",
@@ -247,7 +263,8 @@ class Engine:
                     detail.update(meta)
                     proof = load(raw)
                 else:
-                    proof = call(action, t, min(10, self.remaining()))
+                    budget = 300 if t["kind"] == "lean" else 10
+                    proof = call(action, t, min(budget, self.remaining()))
                 if proof is None:
                     status = "no_candidate"
                     charged = cost

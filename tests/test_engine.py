@@ -11,8 +11,9 @@ from unittest.mock import patch
 
 from solenoid.data import digest, dump
 from solenoid.engine import Engine, replay
+from solenoid.features import signature
 from solenoid.isolation import WorkerError, call
-from solenoid.ledger import Ledger
+from solenoid.ledger import VERSION, Ledger
 from solenoid.model import LocalChat
 
 IDENTITY = {"kind": "identity", "variables": ["x"], "lhs": "x+x", "rhs": "2*x"}
@@ -153,6 +154,28 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len(outcomes), 2)
         self.assertEqual({row["root_status"] for row in outcomes}, {"checked"})
         self.assertEqual({row["root_credits"] for row in outcomes}, {3})
+
+    def test_root_route_template_avoids_known_failed_route(self):
+        first = {"kind": "sos", "variables": ["x", "y"], "polynomial": "(x-y)**4"}
+        second = {
+            "kind": "sos",
+            "variables": ["x", "y"],
+            "polynomial": "(3*x-3*y)**4",
+        }
+        cold = self.engine.solve(first)
+        context = signature(first)
+        self.ledger.db.execute(
+            """INSERT INTO route_templates VALUES(?,?,?,?,1,0,2,1)""",
+            (self.ledger.scope, VERSION, context, "extract"),
+        )
+        report = self.engine.solve(second)
+        attempts = self.ledger.snapshot(report["run"])["attempts"]
+        self.assertEqual([a["action"] for a in attempts], ["complete", "extract"])
+        self.assertEqual(attempts[0]["detail"]["route_template"], "complete>extract")
+        templates = self.ledger.templates(context)
+        self.assertTrue(any(row["route"] == "complete>extract" for row in templates))
+        self.assertTrue(self.ledger.failed_route(context, "extract"))
+        self.assertEqual(cold["status"], "checked")
 
     def test_global_learning_updates_within_a_root(self):
         task = {

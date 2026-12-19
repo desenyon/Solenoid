@@ -36,6 +36,9 @@ class Ledger:
             root_credits INTEGER,root_ms INTEGER);
         CREATE INDEX IF NOT EXISTS by_root_outcome
             ON route_outcomes(scope,version,context,action);
+        CREATE TABLE IF NOT EXISTS route_templates(scope TEXT,version TEXT,
+            context TEXT,route TEXT,roots INTEGER,checked INTEGER,
+            credits INTEGER,ms INTEGER,PRIMARY KEY(scope,version,context,route));
         """)
         # Serialize schema changes, then recheck: another opener may have migrated first.
         with self.db:
@@ -48,7 +51,7 @@ class Ledger:
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS by_context ON attempts(context, action)"
             )
-            self.db.execute("PRAGMA user_version=3")
+            self.db.execute("PRAGMA user_version=4")
 
     def put(self, obj):
         key = digest(obj)
@@ -183,6 +186,32 @@ class Ledger:
                     for item in attempts
                 ],
             )
+            sequence = list(
+                self.db.execute(
+                    "SELECT context,action FROM attempts WHERE run=? ORDER BY id",
+                    (run,),
+                )
+            )
+            contexts = {}
+            for item in sequence:
+                contexts.setdefault(item["context"], []).append(item["action"])
+            for context, actions in contexts.items():
+                route = ">".join(actions)
+                self.db.execute(
+                    """INSERT INTO route_templates VALUES(?,?,?,?,1,?,?,?)
+                    ON CONFLICT(scope,version,context,route) DO UPDATE SET
+                    roots=roots+1,checked=checked+excluded.checked,
+                    credits=credits+excluded.credits,ms=ms+excluded.ms""",
+                    (
+                        self.scope,
+                        VERSION,
+                        context,
+                        route,
+                        int(report["status"] == "checked"),
+                        report["credits"],
+                        report["elapsed_ms"],
+                    ),
+                )
 
     def save(self, goal, proof):
         key = self.put(proof)
@@ -253,6 +282,25 @@ class Ledger:
                 params,
             )
         }
+
+    def templates(self, context):
+        """Return whole-route observations, best accepted average cost first."""
+        rows = self.db.execute(
+            """SELECT route,roots,checked,credits,ms FROM route_templates
+            WHERE scope=? AND version=? AND context=? AND checked>0
+            ORDER BY CAST(checked AS REAL)/roots DESC,
+                CAST(credits AS REAL)/roots ASC,route""",
+            (self.scope, VERSION, context),
+        )
+        return [dict(row) for row in rows]
+
+    def failed_route(self, context, route):
+        row = self.db.execute(
+            """SELECT roots,checked FROM route_templates
+            WHERE scope=? AND version=? AND context=? AND route=?""",
+            (self.scope, VERSION, context, route),
+        ).fetchone()
+        return row is not None and row["checked"] < row["roots"]
 
     def root_outcomes(self):
         """Join attempts to final root outcomes; this is observational, not causal."""
