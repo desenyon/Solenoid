@@ -23,6 +23,37 @@ def graph(t):
     return adj
 
 
+def complement_task(t):
+    fields(t, "kind", "vertices", "edges")
+    adj = graph({"kind": "clique", "vertices": t["vertices"], "edges": t["edges"]})
+    n = len(adj)
+    edges = [[i, j] for i in range(n) for j in range(i + 1, n) if j not in adj[i]]
+    return {"kind": "clique", "vertices": n, "edges": edges}
+
+
+def independent(t, greedy_only=False):
+    return search(complement_task(t), greedy_only)
+
+
+def check_independent(t, proof):
+    original = graph({"kind": "clique", "vertices": t["vertices"], "edges": t["edges"]})
+    result = check(complement_task(t), proof)
+    witness = proof["clique"]
+    require(all(b not in original[a] for a, b in combinations(witness, 2)))
+    return exact(len(witness), witness=witness, bound_nodes=result["bound_nodes"])
+
+
+def cover(t):
+    return independent(t)
+
+
+def check_cover(t, proof):
+    result = check_independent(t, proof)
+    independent_vertices = set(result["witness"])
+    witness = [i for i in range(t["vertices"]) if i not in independent_vertices]
+    return exact(len(witness), witness=witness, bound_nodes=result["bound_nodes"])
+
+
 def search(t, greedy_only=False):
     adj = graph(t)
     best = []
@@ -68,7 +99,12 @@ def check(t, proof):
     )
     require(all(b in adj[a] for a, b in combinations(witness, 2)))
 
-    def upper(node, remaining, k):
+    nodes = 0
+
+    def upper(node, remaining, k, depth=0):
+        nonlocal nodes
+        nodes += 1
+        require(nodes <= 15000 and depth <= len(adj) + 1, "proof tree too large")
         require(k >= 0)
         if "colors" in node:
             fields(node, "colors")
@@ -88,8 +124,8 @@ def check(t, proof):
         require(type(v) is int and v in remaining)
         return (
             1
-            + upper(node["include"], remaining & adj[v], k - 1)
-            + upper(node["exclude"], remaining - {v}, k)
+            + upper(node["include"], remaining & adj[v], k - 1, depth + 1)
+            + upper(node["exclude"], remaining - {v}, k, depth + 1)
         )
 
     nodes = upper(proof["bound"], set(range(len(adj))), len(witness))

@@ -18,15 +18,26 @@ def fields(obj, *names):
 
 
 def rational(x):
-    if type(x) is int and x.bit_length() <= 4096:
-        return Q(x)
+    if type(x) is int:
+        value = Q(x)
+    else:
+        require(
+            type(x) is str
+            and len(x) <= 2500
+            and re.fullmatch(r"-?[0-9]+(?:/[1-9][0-9]*)?", x),
+            "expected integer or rational string",
+        )
+        value = Q(x)
     require(
-        type(x) is str
-        and len(x) <= 2500
-        and re.fullmatch(r"-?[0-9]+(?:/[1-9][0-9]*)?", x),
-        "expected integer or rational string",
+        max(value.numerator.bit_length(), value.denominator.bit_length()) <= 4096,
+        "rational bit limit",
     )
-    return Q(x)
+    return value
+
+
+def time_limit(seconds):
+    require(type(seconds) is int and 0 < seconds <= 3600, "invalid time limit")
+    return seconds
 
 
 def vector(v, size):
@@ -35,6 +46,24 @@ def vector(v, size):
 
 
 def dump(x):
+    def validate(value, depth=0):
+        require(depth <= 100, "JSON nesting limit")
+        if value is None or type(value) in (str, bool):
+            return
+        if type(value) is int:
+            return
+        if type(value) is list:
+            for item in value:
+                validate(item, depth + 1)
+            return
+        if type(value) is dict:
+            for key, item in value.items():
+                require(type(key) is str, "JSON object keys must be strings")
+                validate(item, depth + 1)
+            return
+        raise ValueError("expected strict JSON data")
+
+    validate(x)
     return json.dumps(x, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 

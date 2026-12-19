@@ -19,6 +19,19 @@ def names(v):
     return v
 
 
+def bounded(p, degree=40, bits=1024):
+    require(type(p) is dict and len(p) <= 4096, "polynomial term limit")
+    require(
+        all(
+            sum(key) <= degree
+            and max(v.numerator.bit_length(), v.denominator.bit_length()) <= bits
+            for key, v in p.items()
+        ),
+        "polynomial degree or coefficient limit",
+    )
+    return p
+
+
 def combine(p, q, sign=1):
     result = p.copy()
     for key, v in q.items():
@@ -92,7 +105,10 @@ def parse(text, variables):
         )
         return p
 
-    tree = ast.parse(text.strip(), mode="eval")
+    try:
+        tree = ast.parse(text.strip(), mode="eval")
+    except SyntaxError:
+        raise ValueError("invalid polynomial expression") from None
     require(sum(1 for _ in ast.walk(tree)) <= 260, "expression too large")
     return visit(tree.body)
 
@@ -104,10 +120,20 @@ def difference(t):
 
 
 def substitute(p, i, x):
+    require(
+        max(x.numerator.bit_length(), x.denominator.bit_length()) <= 128,
+        "substitution point bit limit",
+    )
     result = {}
     for key, v in p.items():
+        exponent = key[i]
+        estimate = (
+            max(v.numerator.bit_length(), v.denominator.bit_length()) + 128 * exponent
+        )
+        require(estimate <= 2048, "substitution arithmetic limit")
         k = key[:i] + key[i + 1 :]
-        result[k] = result.get(k, 0) + v * x ** key[i]
+        result[k] = result.get(k, 0) + v * x**exponent
+        bounded(result, bits=2048)
     return {k: v for k, v in result.items() if v}
 
 
@@ -152,6 +178,17 @@ def dense(text):
     return trim([p.get((i,), Q(0)) for i in range(41)])
 
 
+def bounded_dense(p):
+    require(len(p) <= 81, "dense polynomial degree limit")
+    require(
+        all(
+            max(v.numerator.bit_length(), v.denominator.bit_length()) <= 2048 for v in p
+        ),
+        "polynomial arithmetic limit",
+    )
+    return p
+
+
 def value(p, x):
     y = Q(0)
     for a in reversed(p):
@@ -164,21 +201,170 @@ def derivative(p):
 
 
 def divide(p, q):
-    r = p.copy()
+    require(q, "polynomial division by zero")
+    r = bounded_dense(p.copy())
+    q = bounded_dense(q)
     quotient = [Q(0)] * max(0, len(r) - len(q) + 1)
+    operations = 0
     while len(r) >= len(q):
+        operations += 1
+        require(operations <= 81, "polynomial division step limit")
         i = len(r) - len(q)
         a = quotient[i] = r[-1] / q[-1]
         for j, v in enumerate(q):
             r[j + i] -= a * v
         trim(r)
+        bounded_dense(r)
+        bounded_dense(quotient)
     return quotient, r
 
 
 def gcd(a, b):
+    steps = 0
     while b:
+        steps += 1
+        require(steps <= 81, "polynomial gcd step limit")
         a, b = b, divide(a, b)[1]
-    return [v / a[-1] for v in a]
+    if not a:
+        return []
+    return bounded_dense([v / a[-1] for v in a])
+
+
+def dense_add(a, b):
+    result = [Q(0)] * max(len(a), len(b))
+    for i, v in enumerate(a):
+        result[i] += v
+    for i, v in enumerate(b):
+        result[i] += v
+    return trim(result)
+
+
+def dense_multiply(a, b):
+    result = [Q(0)] * max(0, len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            result[i + j] += x * y
+    return bounded_dense(trim(result))
+
+
+def polynomial_pair(t):
+    fields(t, "kind", "lhs", "rhs")
+    return dense(t["lhs"]), dense(t["rhs"])
+
+
+def polynomial_gcd(t):
+    a, b = polynomial_pair(t)
+    old_r, r = a, b
+    old_s, s = [Q(1)], []
+    old_t, t_coeff = [], [Q(1)]
+    while r:
+        quotient, remainder = divide(old_r, r)
+        old_r, r = r, remainder
+        old_s, s = s, dense_add(old_s, [-v for v in dense_multiply(quotient, s)])
+        old_t, t_coeff = (
+            t_coeff,
+            dense_add(old_t, [-v for v in dense_multiply(quotient, t_coeff)]),
+        )
+    scale = old_r[-1] if old_r else Q(1)
+    normalize = lambda p: [v / scale for v in p]
+    return {
+        "gcd": list(map(str, normalize(old_r))),
+        "s": list(map(str, normalize(old_s))),
+        "t": list(map(str, normalize(old_t))),
+    }
+
+
+def check_polynomial_gcd(t, proof):
+    a, b = polynomial_pair(t)
+    fields(proof, "gcd", "s", "t")
+
+    def coefficients(value):
+        require(type(value) is list and len(value) <= 82)
+        return trim([rational(v) for v in value])
+
+    d, s, t_coeff = map(coefficients, (proof["gcd"], proof["s"], proof["t"]))
+    require(not d or d[-1] == 1, "gcd must be monic")
+    if d:
+        require(not divide(a, d)[1] and not divide(b, d)[1], "not a common divisor")
+    else:
+        require(not a and not b)
+    require(dense_add(dense_multiply(s, a), dense_multiply(t_coeff, b)) == d)
+    return exact(
+        list(map(str, d)),
+        cofactors={"s": list(map(str, s)), "t": list(map(str, t_coeff))},
+    )
+
+
+def squarefree_parse(task):
+    fields(task, "kind", "polynomial")
+    return dense(task["polynomial"])
+
+
+def squarefree(task):
+    original = squarefree_parse(task)
+    if not original:
+        return {"scale": "0", "factors": []}
+    scale = original[-1]
+    p = [v / scale for v in original]
+    c = gcd(p, derivative(p))
+    w = divide(p, c)[0]
+    factors = []
+    multiplicity = 1
+    while len(w) > 1:
+        y = gcd(w, c)
+        z = divide(w, y)[0]
+        if len(z) > 1:
+            factors.append(
+                {
+                    "coefficients": list(map(str, z)),
+                    "multiplicity": multiplicity,
+                }
+            )
+        w = y
+        c = divide(c, y)[0]
+        multiplicity += 1
+    return {"scale": str(scale), "factors": factors}
+
+
+def check_squarefree(task, proof):
+    fields(proof, "scale", "factors")
+    original = squarefree_parse(task)
+    scale = rational(proof["scale"])
+    factors = proof["factors"]
+    require(type(factors) is list and len(factors) <= 40)
+    product = [Q(1)]
+    multiplicities = []
+    polys = []
+    for factor in factors:
+        fields(factor, "coefficients", "multiplicity")
+        require(type(factor["coefficients"]) is list)
+        poly = trim([rational(v) for v in factor["coefficients"]])
+        multiplicity = factor["multiplicity"]
+        require(
+            len(poly) > 1
+            and poly[-1] == 1
+            and type(multiplicity) is int
+            and multiplicity > 0
+        )
+        require(len(gcd(poly, derivative(poly))) <= 1, "factor is not squarefree")
+        for other in polys:
+            require(len(gcd(poly, other)) <= 1, "factors are not coprime")
+        polys.append(poly)
+        multiplicities.append(multiplicity)
+        for _ in range(multiplicity):
+            product = dense_multiply(product, poly)
+    require(multiplicities == sorted(set(multiplicities)), "multiplicity order")
+    result = trim([scale * v for v in product])
+    require(result == original, "factorization does not reconstruct the polynomial")
+    return exact(
+        {
+            "scale": str(scale),
+            "factors": [
+                {"coefficients": list(map(str, poly)), "multiplicity": multiplicity}
+                for poly, multiplicity in zip(polys, multiplicities)
+            ],
+        }
+    )
 
 
 def sturm(p):
@@ -188,6 +374,8 @@ def sturm(p):
         r = divide(seq[-1], q)[1]
         seq.append(q)
         q = [-v / abs(r[-1]) for v in r]
+        bounded_dense(q)
+        require(len(seq) <= 82, "Sturm sequence limit")
     return seq
 
 
@@ -219,8 +407,8 @@ def prepare(t):
             for j, b in enumerate(q):
                 product[i + j] += a * b
         p = trim(product)
-    require(len(p) <= 41, "degree limit")
-    return p, q
+    require(len(p) <= (81 if t["kind"] == "nonnegative" else 41), "degree limit")
+    return bounded_dense(p), bounded_dense(q)
 
 
 def chains(p):

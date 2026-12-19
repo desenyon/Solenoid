@@ -2,7 +2,7 @@
 
 from fractions import Fraction as Q
 
-from .data import exact, fields, require, vector
+from .data import exact, fields, rational, require, vector
 
 
 def parse(t):
@@ -25,6 +25,17 @@ def parse(t):
 
 def dot(a, b):
     return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+def bounded(row):
+    require(
+        all(
+            max(v.numerator.bit_length(), v.denominator.bit_length()) <= 2048
+            for v in row
+        ),
+        "simplex arithmetic limit",
+    )
+    return row
 
 
 def check(t, proof):
@@ -75,11 +86,11 @@ def solve(t):
 
     def pivot(i, j):
         p = rows[i][j]
-        r = rows[i] = [v / p for v in rows[i]]
+        r = rows[i] = bounded([v / p for v in rows[i]])
         basis[i] = j
         for h, other in enumerate(rows):
             if h != i and other[j]:
-                rows[h] = [a - other[j] * v for a, v in zip(other, r)]
+                rows[h] = bounded([a - other[j] * v for a, v in zip(other, r)])
 
     def maximize(cost):
         # Bland ordering keeps degenerate vertices from cycling.
@@ -87,7 +98,7 @@ def solve(t):
             reduced = list(cost) + [Q(0)]
             for r, j in zip(rows, basis):
                 if cost[j]:
-                    reduced = [a - cost[j] * v for a, v in zip(reduced, r)]
+                    reduced = bounded([a - cost[j] * v for a, v in zip(reduced, r)])
             entering = next((j for j, v in enumerate(reduced[:-1]) if v > 0), None)
             if entering is None:
                 return [-v for v in reduced[2 * n : k]], None
@@ -126,6 +137,64 @@ def solve(t):
     for j, r in zip(basis, rows):
         ray[j] = -r[entering]
     return {"case": "unbounded", "x": project(x), "ray": project(ray)}
+
+
+def parse_strict(t):
+    fields(t, "kind", "A", "b", "strict")
+    require(type(t["A"]) is list and t["A"], "expected constraints")
+    base = {"kind": "lp", "A": t["A"], "b": t["b"], "c": [0] * len(t["A"][0])}
+    A, b, _ = parse(base)
+    require(
+        type(t["strict"]) is list
+        and len(t["strict"]) == len(A)
+        and all(type(v) is bool for v in t["strict"]),
+        "strict flags must match rows",
+    )
+    return A, b, t["strict"]
+
+
+def margin_task(t):
+    A, b, strict = parse_strict(t)
+    n = len(A[0])
+    rows = [list(row) + [int(is_strict)] for row, is_strict in zip(A, strict)]
+    rows.append([Q(0)] * n + [Q(-1)])
+    rows.append([Q(0)] * n + [Q(1)])
+    return {
+        "kind": "lp",
+        "A": [list(map(str, row)) for row in rows],
+        "b": list(map(str, [*b, 0, 1])),
+        "c": ["0"] * n + ["1"],
+    }
+
+
+def strict_solve(t):
+    parse_strict(t)
+    margin = margin_task(t)
+    result = solve(margin)
+    if result["case"] == "optimal" and rational(result["x"][-1]) > 0:
+        return {"case": "feasible", "x": result["x"][:-1], "margin": result["x"][-1]}
+    return {"case": "infeasible", "certificate": result}
+
+
+def check_strict(t, proof):
+    A, b, strict = parse_strict(t)
+    fields(
+        proof,
+        "case",
+        *(("x", "margin") if proof.get("case") == "feasible" else ("certificate",)),
+    )
+    if proof["case"] == "feasible":
+        x = vector(proof["x"], len(A[0]))
+        margin = rational(proof["margin"])
+        require(margin > 0)
+        for row, rhs, is_strict in zip(A, b, strict):
+            residual = rhs - dot(row, x)
+            require(residual > 0 if is_strict else residual >= 0)
+        return exact(True, point=proof["x"], margin=str(margin))
+    require(proof["case"] == "infeasible")
+    result = check(margin_task(t), proof["certificate"])
+    require(result["value"] in ("infeasible", "0"))
+    return exact(False, margin_optimum=result["value"])
 
 
 def reuse(t, prior):

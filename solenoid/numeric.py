@@ -18,7 +18,10 @@ def calculation(text):
         "expected arithmetic expression",
     )
     text = text.strip()
-    tree = ast.parse(text, mode="eval")
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        raise ValueError("invalid arithmetic expression") from None
     require(sum(1 for _ in ast.walk(tree)) <= 240, "expression too large")
     trace = []
 
@@ -48,7 +51,12 @@ def calculation(text):
                 isinstance(node.op, ast.Pow) and b.denominator == 1 and 0 <= b <= 40,
                 "unsupported exponent",
             )
-            y, op = a ** int(b), "**"
+            exponent = int(b)
+            estimate = exponent * max(
+                1, a.numerator.bit_length(), a.denominator.bit_length()
+            )
+            require(exponent == 0 or estimate <= 2048, "power arithmetic limit")
+            y, op = a**exponent, "**"
         require(
             max(y.numerator.bit_length(), y.denominator.bit_length()) <= 2048,
             "result too large",
@@ -89,11 +97,14 @@ def parse_integer(t):
             "choose",
             "permute",
             "factorial",
+            "mod_inverse",
+            "crt",
         )
     )
     require(
         type(args) is list
-        and len(args) == (1 if op in ("prime", "composite", "factorial") else 2)
+        and len(args)
+        == (1 if op in ("prime", "composite", "factorial") else 4 if op == "crt" else 2)
     )
     require(
         all(type(v) is int and abs(v) <= 10**12 for v in args),
@@ -101,8 +112,10 @@ def parse_integer(t):
     )
     if op in ("choose", "permute", "factorial"):
         require(0 <= args[-1] <= args[0] <= 300)
-    if op == "remainder":
+    if op in ("remainder", "mod_inverse"):
         require(args[1] > 0)
+    if op == "crt":
+        require(args[1] > 0 and args[3] > 0)
     return op, args
 
 
@@ -118,7 +131,7 @@ def integer(t):
     op, args = parse_integer(t)
     if op in ("prime", "composite"):
         return {"divisor": divisor(args[0])}
-    if op in ("gcd", "lcm"):
+    if op in ("gcd", "lcm", "mod_inverse"):
         a, b = args
         s, u, h, k = 1, 0, 0, 1
         while b:
@@ -130,6 +143,14 @@ def integer(t):
     if op == "remainder":
         q, r = divmod(*args)
         return {"quotient": q, "remainder": r}
+    if op == "crt":
+        r1, m1, r2, m2 = args
+        g = math.gcd(m1, m2)
+        if (r2 - r1) % g:
+            return {"inconsistent": True}
+        lcm = m1 // g * m2
+        step = ((r2 - r1) // g * pow(m1 // g, -1, m2 // g)) % (m2 // g)
+        return {"value": str((r1 + m1 * step) % lcm), "modulus": str(lcm)}
     fn = {"choose": math.comb, "permute": math.perm, "factorial": math.factorial}
     return {"value": str(fn[op](*args))}
 
@@ -151,13 +172,18 @@ def check_integer(t, p):
             require(type(d) is int and 1 < d < n and n % d == 0)
             reason = f"{n} = {d} × {n // d}."
         return exact(n >= 2 and (d is None) == (op == "prime"), reason=reason)
-    if op in ("gcd", "lcm"):
+    if op in ("gcd", "lcm", "mod_inverse"):
         fields(p, "weights")
         s, h = vector(p["weights"], 2)
         require(s.denominator == h.denominator == 1)
         a, b = args
         g = int(a * s + b * h)
         require((g == 0 and a == b == 0) or (g > 0 and a % g == b % g == 0))
+        if op == "mod_inverse":
+            return exact(
+                str(s % b) if g == 1 else "no inverse",
+                reason=f"{s} × {a} + {h} × {b} = {g}.",
+            )
         v = g if op == "gcd" else abs(a * b) // g if g else 0
         reason = (
             f"{s} × {a} + {h} × {b} = {g}, which divides both inputs."
@@ -173,6 +199,24 @@ def check_integer(t, p):
         a, b = args
         require(type(q) is type(r) is int and a == q * b + r and 0 <= r < b)
         return exact(str(r), reason=f"{a} = {q} × {b} + {r}.")
+    if op == "crt":
+        r1, m1, r2, m2 = args
+        g = math.gcd(m1, m2)
+        if "inconsistent" in p:
+            fields(p, "inconsistent")
+            require(p["inconsistent"] is True and (r2 - r1) % g)
+            return exact(
+                "inconsistent", reason="The residues differ modulo the modulus gcd."
+            )
+        fields(p, "value", "modulus")
+        x, modulus = rational(p["value"]), rational(p["modulus"])
+        require(
+            modulus == m1 // g * m2
+            and 0 <= x < modulus
+            and x % m1 == r1 % m1
+            and x % m2 == r2 % m2
+        )
+        return exact(str(x), modulus=str(modulus))
     fields(p, "value")
     n, k = args[0], args[-1]
     denominator = math.prod(range(1, k + 1)) if op == "choose" else 1
@@ -205,6 +249,17 @@ def system(t):
 def eliminate(t):
     A, b, target = system(t)
     m, n = len(A), len(A[0])
+
+    def bounded(row):
+        require(
+            all(
+                max(v.numerator.bit_length(), v.denominator.bit_length()) <= 2048
+                for v in row
+            ),
+            "elimination arithmetic limit",
+        )
+        return row
+
     rows = [
         row + [rhs] + [Q(i == j) for j in range(m)]
         for i, (row, rhs) in enumerate(zip(A, b))
@@ -216,10 +271,12 @@ def eliminate(t):
         if k is None:
             continue
         rows[i], rows[k] = rows[k], rows[i]
-        rows[i] = [v / rows[i][j] for v in rows[i]]
+        rows[i] = bounded([v / rows[i][j] for v in rows[i]])
         for h in range(m):
             if h != i and rows[h][j]:
-                rows[h] = [a - rows[h][j] * v for a, v in zip(rows[h], rows[i])]
+                rows[h] = bounded(
+                    [a - rows[h][j] * v for a, v in zip(rows[h], rows[i])]
+                )
         pivots[j] = i
     for row in rows:
         if not any(row[:n]) and row[n]:
